@@ -1,0 +1,218 @@
+{
+  "resources": {
+    "jobs": {
+      "ventas": {
+        "name": "ventas_${bundle.target}",
+        "description": "Ejemplo de orquestación: paralelo, condiciones, task values, for each y manejo de errores.",
+        "max_concurrent_runs": 1,
+        "timeout_seconds": 3600,
+        "queue": { "enabled": true },
+        "tags": {
+          "proyecto": "${bundle.name}",
+          "entorno": "${bundle.target}"
+        },
+        "schedule": {
+          "quartz_cron_expression": "0 0 6 * * ?",
+          "timezone_id": "UTC",
+          "pause_status": "PAUSED"
+        },
+        "health": {
+          "rules": [
+            { "metric": "RUN_DURATION_SECONDS", "op": "GREATER_THAN", "value": 1800 }
+          ]
+        },
+        "parameters": [
+          { "name": "tabla", "default": "${var.tabla}" },
+          { "name": "fecha", "default": "{{job.start_time.iso_date}}" },
+          { "name": "escenario", "default": "normal" },
+          { "name": "paises", "default": "[\"AR\", \"BR\", \"UY\"]" }
+        ],
+        "tasks": [
+          {
+            "task_key": "preparar",
+            "description": "Genera el lote y entrega la lista de países a otras tareas.",
+            "timeout_seconds": 600,
+            "max_retries": 1,
+            "min_retry_interval_millis": 30000,
+            "retry_on_timeout": false,
+            "notebook_task": {
+              "notebook_path": "../notebooks/preparar.ipynb",
+              "source": "WORKSPACE",
+              "base_parameters": {
+                "catalogo": "${var.catalogo}",
+                "esquema": "${var.esquema}"
+              }
+            }
+          },
+          {
+            "task_key": "validar_calidad",
+            "description": "Se ejecuta en paralelo con perfilar y publica errores como task value.",
+            "depends_on": [{ "task_key": "preparar" }],
+            "run_if": "ALL_SUCCESS",
+            "timeout_seconds": 600,
+            "max_retries": 0,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "validar",
+                "id_ejecucion": "{{job.run_id}}",
+                "catalogo": "${var.catalogo}",
+                "esquema": "${var.esquema}"
+              }
+            }
+          },
+          {
+            "task_key": "perfilar",
+            "description": "Segunda rama paralela: cuenta pedidos por país.",
+            "depends_on": [{ "task_key": "preparar" }],
+            "timeout_seconds": 600,
+            "max_retries": 1,
+            "min_retry_interval_millis": 30000,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "perfilar",
+                "id_ejecucion": "{{job.run_id}}",
+                "catalogo": "${var.catalogo}",
+                "esquema": "${var.esquema}"
+              }
+            }
+          },
+          {
+            "task_key": "autorizar_publicacion",
+            "description": "Une las ramas paralelas y decide qué camino ejecutar.",
+            "depends_on": [
+              { "task_key": "validar_calidad" },
+              { "task_key": "perfilar" }
+            ],
+            "condition_task": {
+              "left": "{{tasks.validar_calidad.values.errores}}",
+              "op": "EQUAL_TO",
+              "right": "0"
+            }
+          },
+          {
+            "task_key": "resumir_ventas",
+            "description": "Sólo publica si la condición anterior resulta verdadera.",
+            "depends_on": [
+              { "task_key": "autorizar_publicacion", "outcome": "true" }
+            ],
+            "timeout_seconds": 1200,
+            "max_retries": 1,
+            "min_retry_interval_millis": 30000,
+            "notebook_task": {
+              "notebook_path": "../notebooks/ventas.ipynb",
+              "base_parameters": {
+                "catalogo": "${var.catalogo}",
+                "esquema": "${var.esquema}"
+              }
+            }
+          },
+          {
+            "task_key": "reportes_por_pais",
+            "description": "Lanza una tarea por país, como máximo dos iteraciones a la vez.",
+            "depends_on": [{ "task_key": "resumir_ventas" }],
+            "for_each_task": {
+              "inputs": "{{tasks.preparar.values.paises}}",
+              "concurrency": 2,
+              "task": {
+                "task_key": "reporte_pais",
+                "timeout_seconds": 600,
+                "max_retries": 1,
+                "min_retry_interval_millis": 30000,
+                "notebook_task": {
+                  "notebook_path": "../notebooks/reporte.ipynb",
+                  "base_parameters": {
+                    "catalogo": "${var.catalogo}",
+                    "esquema": "${var.esquema}",
+                    "tabla_reporte": "{{job.parameters.tabla}}",
+                    "fecha_reporte": "{{job.parameters.fecha}}",
+                    "pais": "{{input.pais}}"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "task_key": "rechazar_lote",
+            "description": "Camino falso: falla explícitamente sin reemplazar las ventas anteriores.",
+            "depends_on": [
+              { "task_key": "autorizar_publicacion", "outcome": "false" }
+            ],
+            "max_retries": 0,
+            "timeout_seconds": 300,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "rechazar",
+                "errores": "{{tasks.validar_calidad.values.errores}}",
+                "id_ejecucion": "{{job.run_id}}"
+              }
+            }
+          },
+          {
+            "task_key": "confirmar_exito",
+            "description": "Permite una rama excluida, pero no una rama fallida.",
+            "depends_on": [
+              { "task_key": "reportes_por_pais" },
+              { "task_key": "rechazar_lote" }
+            ],
+            "run_if": "NONE_FAILED",
+            "max_retries": 0,
+            "timeout_seconds": 300,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "confirmar",
+                "id_ejecucion": "{{job.run_id}}"
+              }
+            }
+          },
+          {
+            "task_key": "manejar_error",
+            "description": "Se activa ante un fallo; conserva el resultado fallido del job.",
+            "depends_on": [
+              { "task_key": "preparar" },
+              { "task_key": "validar_calidad" },
+              { "task_key": "perfilar" },
+              { "task_key": "autorizar_publicacion" },
+              { "task_key": "resumir_ventas" },
+              { "task_key": "reportes_por_pais" },
+              { "task_key": "rechazar_lote" },
+              { "task_key": "confirmar_exito" }
+            ],
+            "run_if": "AT_LEAST_ONE_FAILED",
+            "max_retries": 0,
+            "timeout_seconds": 300,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "error",
+                "id_ejecucion": "{{job.run_id}}"
+              }
+            }
+          },
+          {
+            "task_key": "cerrar",
+            "description": "Registra el cierre y propaga el fallo para conservar FAILED en el job.",
+            "depends_on": [
+              { "task_key": "confirmar_exito" },
+              { "task_key": "manejar_error" }
+            ],
+            "run_if": "ALL_DONE",
+            "max_retries": 0,
+            "timeout_seconds": 300,
+            "notebook_task": {
+              "notebook_path": "../notebooks/pasos.ipynb",
+              "base_parameters": {
+                "accion": "cerrar",
+                "estado_error": "{{tasks.manejar_error.result_state}}",
+                "id_ejecucion": "{{job.run_id}}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,145 @@
+name: DABs CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      promover_prod:
+        description: Promover a prod después de ejecutar test
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serializa releases de main; los PR tienen su propio grupo.
+concurrency:
+  group: dabs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install PyYAML==6.0.3 nbformat==5.10.4
+      - name: Revisar sintaxis sin acceso al workspace
+        run: |
+          python - <<'PY'
+          import ast
+          import json
+          from pathlib import Path
+          import nbformat
+          import yaml
+
+          notebooks = [*Path("notebooks").glob("*.ipynb"), *Path("tests").glob("*.ipynb")]
+          if not notebooks:
+              raise ValueError("No se encontraron notebooks .ipynb")
+          for path in notebooks:
+              notebook = nbformat.read(path, as_version=4)
+              nbformat.validate(notebook)
+              for index, cell in enumerate(notebook.cells):
+                  if cell.cell_type == "code":
+                      ast.parse(cell.source, filename=f"{path}:celda-{index + 1}")
+          paths = [Path("databricks.yml"), *Path("resources").glob("*.yml")]
+          for path in paths:
+              yaml.safe_load(path.read_text(encoding="utf-8"))
+          for path in Path("resources").glob("*.json"):
+              json.loads(path.read_text(encoding="utf-8"))
+          PY
+
+  test:
+    needs: revisar
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: test
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      BUNDLE_VAR_principal_ejecucion: ${{ vars.DATABRICKS_RUN_AS_CLIENT_ID }}
+      BUNDLE_VAR_catalogo: ${{ vars.DATABRICKS_CATALOGO }}
+      BUNDLE_VAR_esquema: ${{ vars.DATABRICKS_ESQUEMA }}
+      BUNDLE_VAR_carpeta_equipo: ${{ vars.DATABRICKS_BUNDLE_ROOT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: databricks/setup-cli@9625fdde9ba2607df0087e0d3ec7449198bf2180
+        with:
+          version: "1.23.0"
+      - name: Comprobar configuración
+        run: |
+          : "${DATABRICKS_HOST:?Configurar DATABRICKS_HOST en el environment}"
+          : "${DATABRICKS_CLIENT_ID:?Configurar DATABRICKS_CLIENT_ID en el environment}"
+          : "${BUNDLE_VAR_principal_ejecucion:?Configurar DATABRICKS_RUN_AS_CLIENT_ID en el environment}"
+          if [ "$DATABRICKS_CLIENT_ID" = "$BUNDLE_VAR_principal_ejecucion" ]; then
+            echo "Usar principals distintos para despliegue y ejecución" >&2
+            exit 1
+          fi
+          : "${BUNDLE_VAR_catalogo:?Configurar DATABRICKS_CATALOGO en el environment}"
+          : "${BUNDLE_VAR_esquema:?Configurar DATABRICKS_ESQUEMA en el environment}"
+          : "${BUNDLE_VAR_carpeta_equipo:?Configurar DATABRICKS_BUNDLE_ROOT en el environment}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validar, desplegar y ejecutar las pruebas funcionales
+        run: |
+          databricks bundle validate -t test
+          databricks bundle deploy -t test --fail-on-active-runs
+          databricks bundle run -t test pruebas
+          databricks bundle summary -t test
+
+  prod:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.promover_prod && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Configurar required reviewers y restringir a main en GitHub Settings.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      BUNDLE_VAR_principal_ejecucion: ${{ vars.DATABRICKS_RUN_AS_CLIENT_ID }}
+      BUNDLE_VAR_catalogo: ${{ vars.DATABRICKS_CATALOGO }}
+      BUNDLE_VAR_esquema: ${{ vars.DATABRICKS_ESQUEMA }}
+      BUNDLE_VAR_carpeta_equipo: ${{ vars.DATABRICKS_BUNDLE_ROOT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: databricks/setup-cli@9625fdde9ba2607df0087e0d3ec7449198bf2180
+        with:
+          version: "1.23.0"
+      - name: Comprobar configuración y commit probado
+        run: |
+          : "${DATABRICKS_HOST:?Configurar DATABRICKS_HOST en el environment}"
+          : "${DATABRICKS_CLIENT_ID:?Configurar DATABRICKS_CLIENT_ID en el environment}"
+          : "${BUNDLE_VAR_principal_ejecucion:?Configurar DATABRICKS_RUN_AS_CLIENT_ID en el environment}"
+          if [ "$DATABRICKS_CLIENT_ID" = "$BUNDLE_VAR_principal_ejecucion" ]; then
+            echo "Usar principals distintos para despliegue y ejecución" >&2
+            exit 1
+          fi
+          : "${BUNDLE_VAR_catalogo:?Configurar DATABRICKS_CATALOGO en el environment}"
+          : "${BUNDLE_VAR_esquema:?Configurar DATABRICKS_ESQUEMA en el environment}"
+          : "${BUNDLE_VAR_carpeta_equipo:?Configurar DATABRICKS_BUNDLE_ROOT en el environment}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Desplegar el mismo commit en prod
+        run: |
+          databricks bundle validate -t prod
+          databricks bundle deploy -t prod --fail-on-active-runs
+          databricks bundle summary -t prod

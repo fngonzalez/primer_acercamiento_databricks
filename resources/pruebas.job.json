@@ -1,0 +1,151 @@
+{
+  "targets": {
+    "dev": {
+      "resources": {
+        "jobs": {
+          "pruebas": {
+            "name": "pruebas_${bundle.target}",
+            "max_concurrent_runs": 1,
+            "timeout_seconds": 8400,
+            "queue": {
+              "enabled": true
+            },
+            "description": "Suite funcional independiente: seis runs aislados del job ventas y validación de resultados.",
+            "environments": [
+              {
+                "environment_key": "validacion",
+                "spec": {
+                  "environment_version": "4",
+                  "dependencies": [
+                    "databricks-sdk==0.49.0"
+                  ]
+                }
+              }
+            ],
+            "tasks": [
+              {
+                "task_key": "ejecutar_escenarios",
+                "environment_key": "validacion",
+                "timeout_seconds": 7800,
+                "max_retries": 0,
+                "notebook_task": {
+                  "notebook_path": "../tests/validar_escenarios.ipynb",
+                  "base_parameters": {
+                    "job_id": "${resources.jobs.ventas.id}",
+                    "catalogo": "${var.catalogo}",
+                    "esquema": "${var.esquema}",
+                    "tabla_base": "${var.tabla}",
+                    "entorno": "${bundle.target}"
+                  }
+                }
+              },
+              {
+                "task_key": "validar_resultados",
+                "environment_key": "validacion",
+                "depends_on": [
+                  {
+                    "task_key": "ejecutar_escenarios"
+                  }
+                ],
+                "run_if": "ALL_DONE",
+                "timeout_seconds": 600,
+                "max_retries": 0,
+                "notebook_task": {
+                  "notebook_path": "../tests/validar_resultados.ipynb",
+                  "base_parameters": {
+                    "catalogo": "${var.catalogo}",
+                    "esquema": "${var.esquema}",
+                    "tabla_base": "${var.tabla}",
+                    "entorno": "${bundle.target}",
+                    "tabla_pruebas": "{{tasks.ejecutar_escenarios.values.tabla_pruebas}}",
+                    "informe": "{{tasks.ejecutar_escenarios.values.informe}}",
+                    "estado_escenarios": "{{tasks.ejecutar_escenarios.result_state}}",
+                    "limpieza_autorizada": "{{tasks.ejecutar_escenarios.values.limpieza_autorizada}}"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "test": {
+      "resources": {
+        "jobs": {
+          "pruebas": {
+            "name": "pruebas_${bundle.target}",
+            "max_concurrent_runs": 1,
+            "timeout_seconds": 8400,
+            "queue": {
+              "enabled": true
+            },
+            "description": "Suite funcional independiente: seis runs aislados del job ventas y validación de resultados.",
+            "environments": [
+              {
+                "environment_key": "validacion",
+                "spec": {
+                  "environment_version": "4",
+                  "dependencies": [
+                    "databricks-sdk==0.49.0"
+                  ]
+                }
+              }
+            ],
+            "tasks": [
+              {
+                "task_key": "ejecutar_escenarios",
+                "environment_key": "validacion",
+                "timeout_seconds": 7800,
+                "max_retries": 0,
+                "notebook_task": {
+                  "notebook_path": "../tests/validar_escenarios.ipynb",
+                  "base_parameters": {
+                    "job_id": "${resources.jobs.ventas.id}",
+                    "catalogo": "${var.catalogo}",
+                    "esquema": "${var.esquema}",
+                    "tabla_base": "${var.tabla}",
+                    "entorno": "${bundle.target}"
+                  }
+                }
+              },
+              {
+                "task_key": "validar_resultados",
+                "environment_key": "validacion",
+                "depends_on": [
+                  {
+                    "task_key": "ejecutar_escenarios"
+                  }
+                ],
+                "run_if": "ALL_DONE",
+                "timeout_seconds": 600,
+                "max_retries": 0,
+                "notebook_task": {
+                  "notebook_path": "../tests/validar_resultados.ipynb",
+                  "base_parameters": {
+                    "catalogo": "${var.catalogo}",
+                    "esquema": "${var.esquema}",
+                    "tabla_base": "${var.tabla}",
+                    "entorno": "${bundle.target}",
+                    "tabla_pruebas": "{{tasks.ejecutar_escenarios.values.tabla_pruebas}}",
+                    "informe": "{{tasks.ejecutar_escenarios.values.informe}}",
+                    "estado_escenarios": "{{tasks.ejecutar_escenarios.result_state}}",
+                    "limpieza_autorizada": "{{tasks.ejecutar_escenarios.values.limpieza_autorizada}}"
+                  }
+                }
+              }
+            ]
+          },
+          "ventas": {
+            "name": "ventas_${bundle.target}",
+            "permissions": [
+              {
+                "service_principal_name": "${var.principal_ejecucion}",
+                "level": "CAN_MANAGE_RUN"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

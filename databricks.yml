@@ -1,0 +1,58 @@
+# El bundle reúne código y definiciones de jobs para desplegarlos juntos.
+bundle:
+  name: ejemplo_dabs
+  databricks_cli_version: ">= 1.23.0, < 2.0.0"
+  deployment:
+    lock:
+      enabled: true
+
+include:
+  - resources/*.json
+
+# Estos valores se resuelven al desplegar. El catálogo y esquema deben existir.
+variables:
+  catalogo:
+    default: main
+  esquema:
+    default: default
+  tabla:
+    default: ventas_demo_${bundle.target}
+  principal_ejecucion:
+    description: Application ID del service principal de test/prod.
+    default: ""
+  carpeta_equipo:
+    description: Carpeta dedicada existente, con acceso limitado al equipo y a los principals.
+    default: /Workspace/Teams/dabs-demo
+
+sync:
+  exclude:
+    - .github/**
+    - README.md
+
+targets:
+  dev:
+    default: true
+    mode: development
+    workspace:
+      sync_mode: overwrite
+    variables:
+      tabla: ventas_demo_dev_${workspace.current_user.domain_friendly_name}
+  test:
+    mode: production
+    workspace:
+      root_path: ${var.carpeta_equipo}/.bundle/${bundle.name}/${bundle.target}
+      sync_mode: immutable
+    run_as:
+      service_principal_name: ${var.principal_ejecucion}
+  prod:
+    mode: production
+    git:
+      branch: main
+    workspace:
+      root_path: ${var.carpeta_equipo}/.bundle/${bundle.name}/${bundle.target}
+      sync_mode: immutable
+    run_as:
+      service_principal_name: ${var.principal_ejecucion}
+    sync:
+      exclude:
+        - tests/**
